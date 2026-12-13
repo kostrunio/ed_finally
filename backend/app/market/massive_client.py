@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from massive import RESTClient
 from massive.rest.models import SnapshotMarketType
@@ -65,9 +66,12 @@ class MassiveDataSource(MarketDataSource):
 
     async def add_ticker(self, ticker: str) -> None:
         ticker = ticker.upper().strip()
-        if ticker not in self._tickers:
-            self._tickers.append(ticker)
-            logger.info("Massive: added ticker %s (will appear on next poll)", ticker)
+        if ticker in self._tickers:
+            return
+        self._tickers.append(ticker)
+        # Poll just this ticker so it has a price right away
+        await self._poll_once([ticker])
+        logger.info("Massive: added ticker %s", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
         ticker = ticker.upper().strip()
@@ -86,43 +90,55 @@ class MassiveDataSource(MarketDataSource):
             await asyncio.sleep(self._interval)
             await self._poll_once()
 
-    async def _poll_once(self) -> None:
-        """Execute one poll cycle: fetch snapshots, update cache."""
-        if not self._tickers or not self._client:
+    async def _poll_once(self, tickers: list[str] | None = None) -> None:
+        """Execute one poll cycle: fetch snapshots, update cache.
+
+        Polls all tracked tickers unless a subset is given.
+        """
+        tickers = tickers or self._tickers
+        if not tickers or not self._client:
             return
 
         try:
             # The Massive RESTClient is synchronous — run in a thread to
             # avoid blocking the event loop.
-            snapshots = await asyncio.to_thread(self._fetch_snapshots)
+            snapshots = await asyncio.to_thread(self._fetch_snapshots, tickers)
             processed = 0
             for snap in snapshots:
-                try:
-                    price = snap.last_trade.price
-                    # Massive timestamps are Unix milliseconds → convert to seconds
-                    timestamp = snap.last_trade.timestamp / 1000.0
-                    self._cache.update(
-                        ticker=snap.ticker,
-                        price=price,
-                        timestamp=timestamp,
-                    )
-                    processed += 1
-                except (AttributeError, TypeError) as e:
-                    logger.warning(
-                        "Skipping snapshot for %s: %s",
-                        getattr(snap, "ticker", "???"),
-                        e,
-                    )
-            logger.debug("Massive poll: updated %d/%d tickers", processed, len(self._tickers))
+                priced = _price_of(snap)
+                if priced is None:
+                    logger.warning("Skipping snapshot for %s: no price data", snap.ticker)
+                    continue
+                price, timestamp = priced
+                self._cache.update(ticker=snap.ticker, price=price, timestamp=timestamp)
+                processed += 1
+            logger.debug("Massive poll: updated %d/%d tickers", processed, len(tickers))
 
         except Exception as e:
             logger.error("Massive poll failed: %s", e)
             # Don't re-raise — the loop will retry on the next interval.
             # Common failures: 401 (bad key), 429 (rate limit), network errors.
 
-    def _fetch_snapshots(self) -> list:
+    def _fetch_snapshots(self, tickers: list[str]) -> list:
         """Synchronous call to the Massive REST API. Runs in a thread."""
         return self._client.get_snapshot_all(
             market_type=SnapshotMarketType.STOCKS,
-            tickers=self._tickers,
+            tickers=tickers,
         )
+
+
+def _price_of(snap) -> tuple[float, float] | None:
+    """Return (price, unix_seconds) from a TickerSnapshot, or None if unpriced.
+
+    Prefers the last trade (sip_timestamp is in nanoseconds). Plans without
+    last-trade access fall back to the latest minute bar, then the day bar
+    (bar timestamps are in milliseconds).
+    """
+    trade = snap.last_trade
+    if trade and trade.price:
+        return trade.price, trade.sip_timestamp / 1e9
+    for bar in (snap.min, snap.day):
+        if bar and bar.close:
+            ts_ms = bar.timestamp or time.time() * 1000
+            return bar.close, ts_ms / 1000
+    return None

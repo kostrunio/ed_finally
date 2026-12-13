@@ -3,19 +3,17 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from massive.rest.models import TickerSnapshot
 
 from app.market.cache import PriceCache
 from app.market.massive_client import MassiveDataSource
 
 
-def _make_snapshot(ticker: str, price: float, timestamp_ms: int) -> MagicMock:
-    """Create a mock Massive snapshot object."""
-    snap = MagicMock()
-    snap.ticker = ticker
-    snap.last_trade = MagicMock()
-    snap.last_trade.price = price
-    snap.last_trade.timestamp = timestamp_ms
-    return snap
+def _make_snapshot(ticker: str, price: float, timestamp_ms: int) -> TickerSnapshot:
+    """Build a real Massive snapshot from API-shaped JSON (lastTrade.t is in nanoseconds)."""
+    return TickerSnapshot.from_dict(
+        {"ticker": ticker, "lastTrade": {"p": price, "t": timestamp_ms * 1_000_000}}
+    )
 
 
 @pytest.mark.asyncio
@@ -56,9 +54,7 @@ class TestMassiveDataSource:
         source._client = MagicMock()  # Satisfy the _poll_once guard
 
         good_snap = _make_snapshot("AAPL", 190.50, 1707580800000)
-        bad_snap = MagicMock()
-        bad_snap.ticker = "BAD"
-        bad_snap.last_trade = None  # Will cause AttributeError
+        bad_snap = TickerSnapshot.from_dict({"ticker": "BAD"})  # No price data at all
 
         with patch.object(source, "_fetch_snapshots", return_value=[good_snap, bad_snap]):
             await source._poll_once()
@@ -110,6 +106,37 @@ class TestMassiveDataSource:
 
         await source.add_ticker("AAPL")
         assert "AAPL" in source.get_tickers()
+
+    async def test_add_ticker_seeds_cache_immediately(self):
+        """Test that a new ticker is polled on add, so it has a price right away."""
+        cache = PriceCache()
+        source = MassiveDataSource(api_key="test-key", price_cache=cache)
+        source._tickers = ["AAPL"]
+        source._client = MagicMock()
+
+        snaps = [_make_snapshot("TSLA", 250.10, 1707580800000)]
+        with patch.object(source, "_fetch_snapshots", return_value=snaps) as mock_fetch:
+            await source.add_ticker("TSLA")
+
+        mock_fetch.assert_called_once_with(["TSLA"])
+        assert cache.get_price("TSLA") == 250.10
+
+    async def test_fallback_to_day_close_without_last_trade(self):
+        """Test plans without last-trade access use the day bar close (ms timestamp)."""
+        cache = PriceCache()
+        source = MassiveDataSource(api_key="test-key", price_cache=cache)
+        source._tickers = ["AAPL"]
+        source._client = MagicMock()
+
+        snap = TickerSnapshot.from_dict(
+            {"ticker": "AAPL", "day": {"c": 191.25, "t": 1707580800000}}
+        )
+        with patch.object(source, "_fetch_snapshots", return_value=[snap]):
+            await source._poll_once()
+
+        update = cache.get("AAPL")
+        assert update.price == 191.25
+        assert update.timestamp == 1707580800.0
 
     async def test_add_ticker_uppercase_normalization(self):
         """Test that tickers are normalized to uppercase."""
