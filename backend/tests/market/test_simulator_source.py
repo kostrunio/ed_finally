@@ -136,3 +136,35 @@ class TestSimulatorDataSource:
         # Just verify it starts and stops cleanly
         await asyncio.sleep(0.2)
         await source.stop()
+
+
+async def test_lowercase_ticker_is_normalised():
+    from app.market.cache import PriceCache
+    from app.market.simulator import SimulatorDataSource
+
+    cache = PriceCache()
+    source = SimulatorDataSource(price_cache=cache)
+    await source.start(["AAPL"])
+    try:
+        await source.add_ticker("aapl")
+        assert source.get_tickers() == ["AAPL"]
+    finally:
+        await source.stop()
+
+
+async def test_add_ticker_before_start_is_ignored(caplog):
+    from app.market.cache import PriceCache
+    from app.market.simulator import SimulatorDataSource
+
+    source = SimulatorDataSource(price_cache=PriceCache())
+    await source.add_ticker("AAPL")
+    assert source.get_tickers() == []
+    assert "not started" in caplog.text
+
+
+def test_seeded_simulator_is_reproducible():
+    from app.market.simulator import GBMSimulator
+
+    a = GBMSimulator(["AAPL", "MSFT"], seed=1)
+    b = GBMSimulator(["AAPL", "MSFT"], seed=1)
+    assert [a.step() for _ in range(5)] == [b.step() for _ in range(5)]

@@ -101,3 +101,18 @@ class TestPriceCache:
         cache = PriceCache()
         update = cache.update("AAPL", 190.12345)
         assert update.price == 190.12
+
+
+def test_remove_bumps_version():
+    cache = PriceCache()
+    cache.update("AAPL", 190.0)
+    v = cache.version
+    cache.remove("AAPL")
+    assert cache.version == v + 1
+    cache.remove("AAPL")  # no-op: unchanged
+    assert cache.version == v + 1
+
+
+def test_zero_timestamp_is_respected():
+    cache = PriceCache()
+    assert cache.update("AAPL", 190.0, timestamp=0.0).timestamp == 0.0
