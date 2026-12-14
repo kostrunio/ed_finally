@@ -26,16 +26,24 @@ Single Docker container serving everything on port 8000:
 ## Quick Start
 
 ```bash
-# Clone and configure
-cp .env.example .env
-# Add your OPENROUTER_API_KEY to .env
-
-# Run with Docker
-docker build -t finally .
-docker run -v finally-data:/app/db -p 8000:8000 --env-file .env finally
-
-# Open http://localhost:8000
+cp .env.example .env          # then set OPENROUTER_API_KEY
+scripts/start_mac.sh          # builds the image if missing, opens http://localhost:8000
+scripts/stop_mac.sh           # stops the container; data volume is kept
 ```
+
+Windows: `scripts\start_windows.ps1` / `scripts\stop_windows.ps1`.
+
+Start options: `--build` forces a rebuild, `--no-browser` skips opening the browser, any other
+arguments go to `docker run` (e.g. `scripts/start_mac.sh -e LLM_MOCK=true`).
+
+Plain Docker:
+
+```bash
+docker build -t finally .
+docker run -d --name finally -v finally-data:/app/db -p 8000:8000 --env-file .env finally
+```
+
+Reset all data: `docker volume rm finally-data`.
 
 ## Environment Variables
 
