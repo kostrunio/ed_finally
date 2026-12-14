@@ -226,3 +226,32 @@ class TestMassiveDataSource:
         assert cache.get_price("AAPL") == 190.50
 
         await source.stop()
+
+
+@pytest.mark.asyncio
+async def test_remove_during_poll_does_not_repopulate_cache():
+    cache = PriceCache()
+    source = MassiveDataSource(api_key="k", price_cache=cache, poll_interval=60.0)
+    source._tickers = ["AAPL", "GOOGL"]
+    source._client = MagicMock()
+
+    def fetch(_tickers):
+        # Simulate remove_ticker running while the fetch is in flight
+        source._tickers = ["GOOGL"]
+        return [_make_snapshot("AAPL", 190.0, 1707580800000),
+                _make_snapshot("GOOGL", 175.0, 1707580800000)]
+
+    with patch.object(source, "_fetch_snapshots", side_effect=fetch):
+        await source._poll_once()
+    assert "AAPL" not in cache
+    assert "GOOGL" in cache
+
+
+@pytest.mark.asyncio
+async def test_empty_ticker_list_polls_nothing():
+    source = MassiveDataSource(api_key="k", price_cache=PriceCache())
+    source._tickers = ["AAPL"]
+    source._client = MagicMock()
+    with patch.object(source, "_fetch_snapshots") as fetch:
+        await source._poll_once([])
+    fetch.assert_not_called()

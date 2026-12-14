@@ -40,8 +40,10 @@ class MassiveDataSource(MarketDataSource):
         self._client: RESTClient | None = None
 
     async def start(self, tickers: list[str]) -> None:
+        if self._task and not self._task.done():
+            await self.stop()
         self._client = RESTClient(api_key=self._api_key)
-        self._tickers = list(tickers)
+        self._tickers = [_normalise(t) for t in tickers]
 
         # Do an immediate first poll so the cache has data right away
         await self._poll_once()
@@ -65,7 +67,7 @@ class MassiveDataSource(MarketDataSource):
         logger.info("Massive poller stopped")
 
     async def add_ticker(self, ticker: str) -> None:
-        ticker = ticker.upper().strip()
+        ticker = _normalise(ticker)
         if ticker in self._tickers:
             return
         self._tickers.append(ticker)
@@ -74,7 +76,7 @@ class MassiveDataSource(MarketDataSource):
         logger.info("Massive: added ticker %s", ticker)
 
     async def remove_ticker(self, ticker: str) -> None:
-        ticker = ticker.upper().strip()
+        ticker = _normalise(ticker)
         self._tickers = [t for t in self._tickers if t != ticker]
         self._cache.remove(ticker)
         logger.info("Massive: removed ticker %s", ticker)
@@ -95,7 +97,8 @@ class MassiveDataSource(MarketDataSource):
 
         Polls all tracked tickers unless a subset is given.
         """
-        tickers = tickers or self._tickers
+        if tickers is None:
+            tickers = self._tickers
         if not tickers or not self._client:
             return
 
@@ -104,7 +107,11 @@ class MassiveDataSource(MarketDataSource):
             # avoid blocking the event loop.
             snapshots = await asyncio.to_thread(self._fetch_snapshots, tickers)
             processed = 0
+            tracked = set(self._tickers)
             for snap in snapshots:
+                if snap.ticker not in tracked:
+                    # Removed (or never added) while the fetch was in flight
+                    continue
                 priced = _price_of(snap)
                 if priced is None:
                     logger.warning("Skipping snapshot for %s: no price data", snap.ticker)
@@ -115,7 +122,7 @@ class MassiveDataSource(MarketDataSource):
             logger.debug("Massive poll: updated %d/%d tickers", processed, len(tickers))
 
         except Exception as e:
-            logger.error("Massive poll failed: %s", e)
+            logger.exception("Massive poll failed: %s", e)
             # Don't re-raise — the loop will retry on the next interval.
             # Common failures: 401 (bad key), 429 (rate limit), network errors.
 
@@ -125,6 +132,10 @@ class MassiveDataSource(MarketDataSource):
             market_type=SnapshotMarketType.STOCKS,
             tickers=tickers,
         )
+
+
+def _normalise(ticker: str) -> str:
+    return ticker.upper().strip()
 
 
 def _price_of(snap) -> tuple[float, float] | None:
